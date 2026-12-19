@@ -45,6 +45,8 @@ struct MapBubble: Identifiable {
     // modelled zones are drawn as a ring when they sit among real sensors
     let isModelled: Bool
     let target: Target
+    // offline or spiking sensors get a badge instead of the live dot
+    var status: SensorState? = nil
     // how many bubbles were folded into this one, shown as a badge above 1
     var count: Int = 1
 }
@@ -58,15 +60,22 @@ struct MapView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visibleRegion: MKCoordinateRegion?
     @State private var mapWidth: CGFloat = 390
+    // same default as the web map: ground sensors first, satellite estimates
+    // behind the All switch
+    @State private var sensorsOnly = true
 
     private var bubbles: [MapBubble] {
         var result: [MapBubble] = []
         for zone in viewModel.zones {
+            if sensorsOnly && zone.isEstimate {
+                continue
+            }
             guard let lat = zone.lat, let lon = zone.lon else {
                 continue
             }
             let aqiData = viewModel.allAqiData[zone.id]
-            let isLive = !zone.isEstimate && aqiData?.isSensorOffline != true
+            let status = zone.isEstimate ? nil : aqiData?.sensorState
+            let isLive = !zone.isEstimate && aqiData != nil && status == nil
             result.append(
                 MapBubble(
                     id: "zone/\(zone.id)",
@@ -75,7 +84,8 @@ struct MapView: View {
                     isLoading: aqiData == nil,
                     isLive: isLive,
                     isModelled: zone.isEstimate,
-                    target: .zone(zone)
+                    target: .zone(zone),
+                    status: status
                 )
             )
         }
@@ -108,12 +118,15 @@ struct MapView: View {
                 }
             )
             .ignoresSafeArea()
+            .overlay(alignment: .top) {
+                MapLayerToggle(sensorsOnly: $sensorsOnly)
+                    .padding(.top, 12)
+            }
             .overlay {
-                MapLegend()
+                MapLegend(showEstimate: !sensorsOnly)
                     .padding(.leading, 16)
                     .padding(.bottom, 12)
-                    .clearOfReservedRegions(corner: .bottomLeading, footprint: CGSize(width: 260, height: 110))
-                    .allowsHitTesting(false)
+                    .clearOfReservedRegions(corner: .bottomLeading, footprint: CGSize(width: 300, height: 210))
             }
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
@@ -155,6 +168,9 @@ struct MapView: View {
             return
         }
         let coordinates = viewModel.zones.compactMap { zone -> CLLocationCoordinate2D? in
+            guard !sensorsOnly || !zone.isEstimate else {
+                return nil
+            }
             guard let lat = zone.lat, let lon = zone.lon else {
                 return nil
             }
@@ -243,11 +259,21 @@ func clusterBubbles(
             isLive: members.contains(where: \.isLive),
             isModelled: members.allSatisfy(\.isModelled),
             target: .cluster(members.map(\.coordinate)),
+            status: clusterStatus(members),
             count: members.count
         )
     }
     // MapKit draws later annotations on top, so the worst air wins overlaps
     return merged.sorted { ($0.aqi ?? -1) < ($1.aqi ?? -1) }
+}
+
+// a group only carries a status when every member has one, and it only reads
+// as spike when every member is spiking, matching the web map
+private func clusterStatus(_ members: [MapBubble]) -> SensorState? {
+    if members.contains(where: { $0.status == nil }) {
+        return nil
+    }
+    return members.allSatisfy { $0.status == .spike } ? .spike : .offline
 }
 
 // MARK: - Zone Sheet
@@ -288,8 +314,8 @@ struct ZoneSheet: View {
         !zone.isEstimate
     }
 
-    private var isOffline: Bool {
-        aqiData?.isSensorOffline == true
+    private var sensorState: SensorState? {
+        aqiData?.sensorState
     }
 
     private var showingRaw: Bool {
@@ -324,11 +350,11 @@ struct ZoneSheet: View {
     }
 
     private var sourceText: String {
+        if let response = aqiData, response.sensorState != nil {
+            return response.statusShortLine
+        }
         if !isLive {
             return "Satellite estimate, no sensor here yet"
-        }
-        if isOffline {
-            return "Sensor offline, showing a satellite estimate"
         }
         if let count = aqiData?.nodes?.count, count >= 2 {
             return "District average of \(count) ground sensors"
@@ -355,7 +381,7 @@ struct ZoneSheet: View {
             List {
                 heroSection
 
-                if let aqi = displayAqi {
+                if let aqi = displayAqi, sensorState == nil {
                     Section {
                         let advice = healthAdviceFor(aqi, isUsAqi: viewModel.isUsAqi)
                         ContextRow(
@@ -371,7 +397,7 @@ struct ZoneSheet: View {
 
                 exposureSection
 
-                if isLive {
+                if isLive && sensorState == nil {
                     Section {
                         if let grid {
                             if grid.isEmpty {
@@ -470,7 +496,9 @@ struct ZoneSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 6) {
-                    if isLive && !isOffline {
+                    if let state = sensorState {
+                        SensorStatusGlyph(state: state, size: 16)
+                    } else if isLive {
                         Circle()
                             .fill(Color.green)
                             .frame(width: 7, height: 7)
@@ -482,50 +510,60 @@ struct ZoneSheet: View {
             }
 
             if let aqi = displayAqi {
-                let tint = AqiPalette.color(aqi, isUsAqi: viewModel.isUsAqi)
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(aqi)")
-                                .font(.system(size: 56, weight: .heavy, design: .rounded))
-                                .monospacedDigit()
-                            Text(AqiPalette.label(aqi, isUsAqi: viewModel.isUsAqi))
-                                .font(.headline)
+                if let state = sensorState, let data = aqiData {
+                    SensorStatusHero(
+                        zone: data,
+                        state: state,
+                        aqi: aqi,
+                        isUsAqi: viewModel.isUsAqi
+                    )
+                    .listRowBackground(Color.clear)
+                } else {
+                    let tint = AqiPalette.color(aqi, isUsAqi: viewModel.isUsAqi)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(aqi)")
+                                    .font(.system(size: 56, weight: .heavy, design: .rounded))
+                                    .monospacedDigit()
+                                Text(AqiPalette.label(aqi, isUsAqi: viewModel.isUsAqi))
+                                    .font(.headline)
+                            }
+
+                            Spacer()
+
+                            Text(showingRaw ? "Raw \(AqiPalette.standardName(isUsAqi: viewModel.isUsAqi))" : AqiPalette.standardName(isUsAqi: viewModel.isUsAqi))
+                                .font(.caption)
+                                .fontWeight(.semibold)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(AqiPalette.onColor(aqi, isUsAqi: viewModel.isUsAqi))
+                                .background(Capsule().fill(tint))
                         }
 
-                        Spacer()
-
-                        Text(showingRaw ? "Raw \(AqiPalette.standardName(isUsAqi: viewModel.isUsAqi))" : AqiPalette.standardName(isUsAqi: viewModel.isUsAqi))
-                            .font(.caption)
-                            .fontWeight(.semibold)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .foregroundStyle(AqiPalette.onColor(aqi, isUsAqi: viewModel.isUsAqi))
-                            .background(Capsule().fill(tint))
-                    }
-
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            heroPills
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                heroPills
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                heroPills
+                            }
                         }
-                        VStack(alignment: .leading, spacing: 8) {
-                            heroPills
+
+                        if let updatedText {
+                            Label(updatedText, systemImage: "clock")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
-
-                    if let updatedText {
-                        Label(updatedText, systemImage: "clock")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(
+                        ZStack {
+                            Color(.secondarySystemGroupedBackground)
+                            tint.opacity(colorScheme == .dark ? 0.22 : 0.16)
+                        }
+                    )
                 }
-                .padding(.vertical, 4)
-                .listRowBackground(
-                    ZStack {
-                        Color(.secondarySystemGroupedBackground)
-                        tint.opacity(colorScheme == .dark ? 0.22 : 0.16)
-                    }
-                )
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity)
@@ -692,7 +730,10 @@ struct ZoneSheet: View {
         if !isLive {
             return "There's no ground sensor in \(zone.name) yet. These numbers are modelled by CAMS and served through Open-Meteo, so they can miss local smoke and dust."
         }
-        if isOffline {
+        if sensorState == .spike {
+            return "This BreatheOSS AirGradient sensor is being held back by spike protection, so these numbers are a CAMS estimate for its location, served through Open-Meteo. Its history from when it was online is still available."
+        }
+        if sensorState == .offline {
             return "This BreatheOSS AirGradient sensor isn't reporting right now, so these numbers are a CAMS estimate for its location, served through Open-Meteo."
         }
         if let count = aqiData?.nodes?.count, count >= 2 {
@@ -747,37 +788,191 @@ struct LiveDot: View {
     }
 }
 
+struct MapLayerToggle: View {
+    @Binding var sensorsOnly: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            option("Sensors only", selected: sensorsOnly) {
+                sensorsOnly = true
+            }
+            option("All", selected: !sensorsOnly) {
+                sensorsOnly = false
+            }
+        }
+        .padding(4)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func option(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                action()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                }
+                Text(label)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .background(
+                selected ? Color.accentColor.opacity(0.16) : Color.clear,
+                in: Capsule()
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// the little Live / Offline / Spike key on the map. tapping one opens the
+// same short explanation the web map shows
 struct MapLegend: View {
+    var showEstimate: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    @State private var openKey: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                ZStack(alignment: .topTrailing) {
-                    Circle()
-                        .fill(Color.green.opacity(0.85))
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5))
-                        .frame(width: 18, height: 18)
-                    LiveDot(size: 8)
-                        .offset(x: 2, y: -2)
+            if let openKey {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        keyIcon(openKey, size: 16)
+                        Text(keyTitle(openKey))
+                            .font(.subheadline)
+                            .fontWeight(.bold)
+                    }
+                    Text(keyBody(openKey))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Sensor zone, live reading")
+                .padding(12)
+                .frame(maxWidth: 300, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(Color.green.opacity(colorScheme == .dark ? 0.3 : 0.18))
-                    .overlay(Circle().strokeBorder(Color.green, lineWidth: 2.5))
-                    .frame(width: 18, height: 18)
-                Text("Estimate zone, no sensor")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 2) {
+                    keyItem("live", label: "Live") {
+                        MapKeyDot(color: .green)
+                    }
+                    keyItem("offline", label: "Offline") {
+                        SensorStatusGlyph(state: .offline, size: 14)
+                    }
+                    keyItem("spike", label: "Spike") {
+                        SensorStatusGlyph(state: .spike, size: 14)
+                    }
+                }
+                .padding(3)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+                if showEstimate {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(Color.green.opacity(colorScheme == .dark ? 0.3 : 0.18))
+                            .overlay(Circle().strokeBorder(Color.green, lineWidth: 2.5))
+                            .frame(width: 14, height: 14)
+                        Text("Estimate zone, no sensor")
+                    }
+                    .font(.caption2)
+                    .fontWeight(.medium)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                }
             }
         }
-        .font(.caption)
-        .fontWeight(.medium)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .accessibilityElement(children: .combine)
+        .animation(.snappy(duration: 0.2), value: openKey)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func keyItem<Leading: View>(
+        _ key: String,
+        label: String,
+        @ViewBuilder leading: () -> Leading
+    ) -> some View {
+        Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                openKey = openKey == key ? nil : key
+            }
+        } label: {
+            HStack(spacing: 6) {
+                leading()
+                Text(label)
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .foregroundStyle(openKey == key ? Color.accentColor : Color.primary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                openKey == key ? Color.accentColor.opacity(0.16) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(openKey == key ? .isSelected : [])
+    }
+
+    @ViewBuilder
+    private func keyIcon(_ key: String, size: CGFloat) -> some View {
+        switch key {
+        case "offline":
+            SensorStatusGlyph(state: .offline, size: size)
+        case "spike":
+            SensorStatusGlyph(state: .spike, size: size)
+        default:
+            MapKeyDot(color: .green, size: size)
+        }
+    }
+
+    private func keyTitle(_ key: String) -> String {
+        switch key {
+        case "offline":
+            return "Offline sensor"
+        case "spike":
+            return "Spike protection"
+        default:
+            return "Live sensor"
+        }
+    }
+
+    private func keyBody(_ key: String) -> String {
+        switch key {
+        case "offline":
+            return "The sensor hasn't reported for over an hour, so it's shown greyed out with the satellite estimate for its spot. Its history from when it was online is still there."
+        case "spike":
+            return "The sensor sent a very high or unnatural reading, so it sits out for an hour. It trips on an absolute ceiling (600 PM2.5 or 900 PM10, raised in winter) or PM2.5 rising more than 200 in an hour. It comes back on its own."
+        default:
+            return "A BreatheOSS AirGradient sensor that reported in the last hour. Its reading is what you see."
+        }
+    }
+}
+
+private struct MapKeyDot: View {
+    let color: Color
+    var size: CGFloat = 14
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: size, height: size)
     }
 }
 
@@ -796,7 +991,11 @@ struct MapBubbleView: View {
                 .frame(width: size, height: size)
                 .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
 
-            if bubble.isLive && bubble.aqi != nil {
+            if let status = bubble.status {
+                SensorStatusGlyph(state: status, size: 16)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5))
+                    .offset(x: 2, y: -2)
+            } else if bubble.isLive && bubble.aqi != nil {
                 LiveDot()
                     .offset(x: 2, y: -2)
             }
@@ -842,12 +1041,13 @@ struct MapBubbleView: View {
                             .foregroundStyle(.primary)
                     )
             } else {
+                let fill = bubble.status != nil ? color.dimmed() : color
                 Circle()
                     .fill(
                         LinearGradient(
                             colors: [
-                                color.shifted(brightness: 0.12, saturation: 0.7),
-                                color.shifted(brightness: -0.18)
+                                fill.shifted(brightness: 0.12, saturation: 0.7),
+                                fill.shifted(brightness: -0.18)
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -897,6 +1097,9 @@ struct MapBubbleView: View {
         } else {
             parts.append("Sensor offline")
         }
+        if let status = bubble.status {
+            parts.append(status == .spike ? "spike protection, satellite estimate" : "offline, satellite estimate")
+        }
         if bubble.isModelled {
             parts.append("modelled")
         }
@@ -923,6 +1126,27 @@ private extension Color {
             hue: Double(hue),
             saturation: Double(min(max(sat * factor, 0), 1)),
             brightness: Double(min(max(bri + delta, 0), 1)),
+            opacity: Double(alpha)
+        )
+#else
+        return self
+#endif
+    }
+
+    // grey sensor bubbles sit back so live ones stay the thing you notice
+    func dimmed() -> Color {
+#if canImport(UIKit)
+        var hue: CGFloat = 0
+        var sat: CGFloat = 0
+        var bri: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard UIColor(self).getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha) else {
+            return self
+        }
+        return Color(
+            hue: Double(hue),
+            saturation: Double(min(max(sat * 0.55, 0), 1)),
+            brightness: Double(min(max(bri * 0.6, 0), 1)),
             opacity: Double(alpha)
         )
 #else

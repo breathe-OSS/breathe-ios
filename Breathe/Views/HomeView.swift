@@ -50,6 +50,8 @@ struct HomeView: View {
     @AppStorage("pinnedOverview") private var pinnedOverview = false
     @State private var isOverviewExpanded = false
     @State private var showPinnedHint = false
+    @State private var satelliteView = false
+    @State private var satelliteZoneId: String?
     @State private var pinnedFold = FoldLayout()
     @State private var dashboardFold = FoldLayout()
     @State private var isWelcomeDeferred = false
@@ -144,10 +146,15 @@ struct HomeView: View {
                 }
             )
         }
+        .onChange(of: viewModel.selectedZone?.id) { _, _ in
+            satelliteView = false
+            satelliteZoneId = nil
+        }
     }
 
     private var rankedLiveEntries: [SnapshotEntry] {
         viewModel.liveZones
+            .filter { viewModel.allAqiData[$0.id]?.sensorState == nil }
             .compactMap { zone in
                 viewModel.displayAqi(for: zone.id).map { SnapshotEntry(zone: zone, aqi: $0) }
             }
@@ -308,7 +315,8 @@ struct HomeView: View {
                         PinnedOverviewCard(
                             zone: zone,
                             aqi: viewModel.displayAqi(for: zone.id),
-                            isUsAqi: viewModel.isUsAqi
+                            isUsAqi: viewModel.isUsAqi,
+                            response: viewModel.allAqiData[zone.id]
                         )
                     }
                     .buttonStyle(.plain)
@@ -397,17 +405,49 @@ struct HomeView: View {
         }
     }
 
+    private func isShowingSatellite(_ response: AqiResponse) -> Bool {
+        satelliteView && satelliteZoneId == response.zoneId && response.sensorState != nil
+    }
+
+    private func readingsChoice(for response: AqiResponse) -> Binding<Int> {
+        Binding(
+            get: {
+                if isShowingSatellite(response) {
+                    return 2
+                }
+                return viewModel.rawMode ? 1 : 0
+            },
+            set: { choice in
+                switch choice {
+                case 2:
+                    satelliteZoneId = response.zoneId
+                    satelliteView = true
+                case 1:
+                    satelliteView = false
+                    viewModel.rawMode = true
+                default:
+                    satelliteView = false
+                    viewModel.rawMode = false
+                }
+            }
+        )
+    }
+
     @ViewBuilder
     private func aqiSection(aqi: Int, response: AqiResponse) -> some View {
         let isAirGradient = !response.isEstimate
+        let state = response.sensorState
         sourceRow(response: response)
         if isAirGradient {
-            Picker("Readings", selection: $viewModel.rawMode) {
-                Text("Calibrated").tag(false)
-                Text("Raw").tag(true)
+            Picker("Readings", selection: readingsChoice(for: response)) {
+                Text("Calibrated").tag(0)
+                Text("Raw").tag(1)
+                if state != nil {
+                    Text("Satellite").tag(2)
+                }
             }
             .pickerStyle(.segmented)
-            .disabled(response.raw == nil && !viewModel.rawMode)
+            .disabled(response.raw == nil && !viewModel.rawMode && state == nil)
         }
         rawNotice(response: response)
         dashboardLayout(aqi: aqi, response: response, isAirGradient: isAirGradient)
@@ -435,7 +475,7 @@ struct HomeView: View {
             Text("Raw readings are switched on, but there is no sensor here, so nothing changes.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        } else if viewModel.rawMode && response.raw == nil {
+        } else if viewModel.rawMode && response.raw == nil && response.sensorState == nil {
             Text("Raw readings are switched on, but this sensor has no live reading to show raw, so these are the calibrated satellite numbers.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -455,15 +495,38 @@ struct HomeView: View {
         let cigarettes = calculateCigarettes(pm25: pm25)
 
         let advice = healthAdviceFor(aqi, isUsAqi: viewModel.isUsAqi)
+        let state = response.sensorState
+        // the Satellite choice only lives for this sensor, opening another one
+        // starts on the sensor view again, same as the web
+        let shownState = isShowingSatellite(response) ? nil : state
+        let hasStatus = state != nil
 
         if sizeClass == .regular {
             Grid(alignment: .top, horizontalSpacing: dashboardFold.verticalDivision?.width ?? 16, verticalSpacing: 16) {
-                GridRow {
-                    aqiCard(aqi: aqi, response: response, fillsHeight: true)
+                if let shownState {
+                    GridRow {
+                        SensorStatusHero(
+                            zone: response,
+                            state: shownState,
+                            aqi: aqi,
+                            isUsAqi: viewModel.isUsAqi
+                        )
+                        .gridCellColumns(2)
+                    }
+                } else {
+                    GridRow {
+                        aqiCard(
+                            aqi: aqi,
+                            response: response,
+                            fillsHeight: true,
+                            satellite: hasStatus,
+                            hideTrend: hasStatus
+                        )
                         .frame(width: dashboardFold.verticalDivision?.minX)
 
-                    contextGroup(aqi: aqi, advice: advice, weather: response.weather, cigarettes: cigarettes)
-                        .frame(maxHeight: .infinity, alignment: .top)
+                        contextGroup(aqi: aqi, advice: advice, weather: response.weather, cigarettes: cigarettes)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                    }
                 }
 
                 GridRow {
@@ -490,8 +553,22 @@ struct HomeView: View {
             }
             .readFold($dashboardFold)
         } else {
-            aqiCard(aqi: aqi, response: response)
-            contextGroup(aqi: aqi, advice: advice, weather: response.weather, cigarettes: cigarettes)
+            if let shownState {
+                SensorStatusHero(
+                    zone: response,
+                    state: shownState,
+                    aqi: aqi,
+                    isUsAqi: viewModel.isUsAqi
+                )
+            } else {
+                aqiCard(
+                    aqi: aqi,
+                    response: response,
+                    satellite: hasStatus,
+                    hideTrend: hasStatus
+                )
+                contextGroup(aqi: aqi, advice: advice, weather: response.weather, cigarettes: cigarettes)
+            }
             concentrationsSection(concentrations: response.concentrations)
             nodesSection(response: response)
             historySection(history: response.history, nodes: response.nodes, isAirGradient: isAirGradient)
@@ -508,12 +585,12 @@ struct HomeView: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
-                if response.isEstimate {
+                if let state = response.sensorState {
+                    SensorStatusGlyph(state: state, size: 16)
+                    Text(response.statusShortLine)
+                } else if response.isEstimate {
                     Image(systemName: "cloud.sun")
                     Text("Satellite estimate, no sensor here yet")
-                } else if response.isSensorOffline {
-                    Image(systemName: "wifi.slash")
-                    Text("Sensor offline, showing a satellite estimate")
                 } else if (response.nodes?.count ?? 0) >= 2 {
                     Circle()
                         .fill(Color.green)
@@ -545,7 +622,13 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func aqiCard(aqi: Int, response: AqiResponse, fillsHeight: Bool = false) -> some View {
+    private func aqiCard(
+        aqi: Int,
+        response: AqiResponse,
+        fillsHeight: Bool = false,
+        satellite: Bool = false,
+        hideTrend: Bool = false
+    ) -> some View {
         let tint = aqiColor(aqi)
         let aqiTextColor = aqiDisplayTextColor(aqi)
         let label = AqiPalette.label(aqi, isUsAqi: viewModel.isUsAqi)
@@ -566,7 +649,7 @@ struct HomeView: View {
 
                 Spacer()
 
-                Text(response.showingRaw ? "Raw \(standard)" : standard)
+                Text(satellite ? "Satellite \(standard)" : (response.showingRaw ? "Raw \(standard)" : standard))
                     .font(.caption)
                     .fontWeight(.semibold)
                     .padding(.horizontal, 10)
@@ -610,21 +693,23 @@ struct HomeView: View {
                     showScaleSheet = true
                 }
 
-            Divider()
-                .background(aqiColor(aqi).opacity(0.3))
-                .padding(.vertical, 0)
+            if !hideTrend {
+                Divider()
+                    .background(aqiColor(aqi).opacity(0.3))
+                    .padding(.vertical, 0)
 
-            footerLayout {
-                if let h = viewModel.display1hTrend {
-                    trendItem(label: "1h", value: h)
-                }
+                footerLayout {
+                    if let h = viewModel.display1hTrend {
+                        trendItem(label: "1h", value: h)
+                    }
 
-                Spacer()
+                    Spacer()
 
-                if let ts = viewModel.formattedLastUpdated {
-                    Label(ts, systemImage: "clock")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    if let ts = viewModel.formattedLastUpdated {
+                        Label(ts, systemImage: "clock")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 

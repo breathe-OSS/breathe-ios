@@ -260,6 +260,7 @@ struct PinnedOverviewCard: View {
     let zone: Zone
     let aqi: Int?
     let isUsAqi: Bool
+    var response: AqiResponse? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -267,56 +268,96 @@ struct PinnedOverviewCard: View {
         !zone.isEstimate
     }
 
+    private var sensorState: SensorState? {
+        response?.sensorState
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
 
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(zone.name)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
+        Group {
+            if let state = sensorState, let response {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(zone.name)
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
 
-                Spacer(minLength: 0)
+                        Spacer(minLength: 0)
 
-                if isLive {
-                    LiveDot(size: 9)
-                        .accessibilityLabel("Live ground sensor")
+                        SensorStatusGlyph(state: state, size: 20)
+                    }
+
+                    Spacer(minLength: 14)
+
+                    Text(state.word)
+                        .font(.system(size: 32, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.secondary)
+
+                    Text(response.statusShortLine)
+                        .font(.footnote)
+                        .fontWeight(.medium)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
-            }
-
-            if let district = zone.district, district != zone.name {
-                Text(district)
-                    .font(.caption)
-                    .opacity(0.75)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 14)
-
-            if let aqi {
-                Text("\(aqi)")
-                    .font(.system(size: 44, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-
-                Text(AqiPalette.label(aqi, isUsAqi: isUsAqi))
-                    .font(.caption)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                    .opacity(0.85)
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
+                .background(Color(.secondarySystemGroupedBackground), in: shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.12 : 0.25), lineWidth: 1))
+                .contentShape(shape)
+                .accessibilityElement(children: .combine)
             } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(zone.name)
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 0)
+
+                        if isLive {
+                            LiveDot(size: 9)
+                                .accessibilityLabel("Live ground sensor")
+                        }
+                    }
+
+                    if let district = zone.district, district != zone.name {
+                        Text(district)
+                            .font(.caption)
+                            .opacity(0.75)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 14)
+
+                    if let aqi {
+                        Text("\(aqi)")
+                            .font(.system(size: 44, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+
+                        Text(AqiPalette.label(aqi, isUsAqi: isUsAqi))
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .lineLimit(1)
+                            .opacity(0.85)
+                    } else {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                    }
+                }
+                .foregroundStyle(textColor)
+                .padding(16)
+                .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
+                .background(background, in: shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.12 : 0.25), lineWidth: 1))
+                .contentShape(shape)
+                .accessibilityElement(children: .combine)
             }
         }
-        .foregroundStyle(textColor)
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 140, alignment: .topLeading)
-        .background(background, in: shape)
-        .overlay(shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.12 : 0.25), lineWidth: 1))
-        .contentShape(shape)
-        .accessibilityElement(children: .combine)
     }
 
     private var textColor: Color {

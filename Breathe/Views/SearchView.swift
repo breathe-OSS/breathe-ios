@@ -181,7 +181,7 @@ struct SearchView: View {
                         HStack(spacing: 4) {
                             if !place.isEstimate && place.kind != "district" {
                                 Circle()
-                                    .fill(isOffline(place) ? Color.gray : Color.green)
+                                    .fill(sensorState(place) != nil ? Color.gray : Color.green)
                                     .frame(width: 6, height: 6)
                             }
                             Text(subtitle)
@@ -223,15 +223,18 @@ struct SearchView: View {
         }
     }
 
-    private func isOffline(_ place: Zone) -> Bool {
-        viewModel.allAqiData[place.id]?.isSensorOffline == true
+    private func sensorState(_ place: Zone) -> SensorState? {
+        viewModel.allAqiData[place.id]?.sensorState
     }
 
     private func kindText(_ place: Zone) -> String {
         if place.isEstimate {
             return "Satellite estimate"
         }
-        return isOffline(place) ? "Offline, showing a satellite estimate" : "Live sensor"
+        if let response = viewModel.allAqiData[place.id], response.sensorState != nil {
+            return response.statusShortLine
+        }
+        return "Live sensor"
     }
 
     private func summary(_ group: DistrictGroup) -> String {
@@ -241,7 +244,10 @@ struct SearchView: View {
             if only.isEstimate {
                 return only.name == group.district ? "Satellite estimate" : "\(only.name) · satellite estimate"
             }
-            return isOffline(only) ? "\(only.name) · offline" : "\(only.name) · 1 sensor"
+            if let response = viewModel.allAqiData[only.id], response.sensorState != nil {
+                return "\(only.name) · \(response.statusShortLine)"
+            }
+            return "\(only.name) · 1 sensor"
         }
         var parts: [String] = []
         if sensors > 0 {

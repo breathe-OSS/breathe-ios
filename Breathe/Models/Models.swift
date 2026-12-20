@@ -77,6 +77,7 @@ struct AqiResponse: Codable, Identifiable {
     var division: String?
     var locationId: Int?
     var sensorStatus: String?
+    var statusDetail: SensorStatusDetail?
     var readings: SensorReadings?
     var raw: RawReadings?
     var averages24hRaw: [String: Double]?
@@ -96,6 +97,7 @@ struct AqiResponse: Codable, Identifiable {
         case averages24h     = "averages_24h"
         case locationId      = "location_id"
         case sensorStatus    = "sensor_status"
+        case statusDetail    = "status_detail"
         case averages24hRaw  = "averages_24h_raw"
         case nodes
         case history, trends, warning, source, weather
@@ -281,6 +283,43 @@ struct Trends: Codable {
     enum CodingKeys: String, CodingKey {
         case change1h  = "change_1h"
         case change24h = "change_24h"
+    }
+}
+
+// why a ground sensor has no live reading right now. offline means it stopped
+// reporting, spike means its reading was held back by the API's sanity checks
+struct SensorStatusDetail: Codable {
+    var state: String?
+    var lastSeen: Double?
+    var spike: SpikeDetail?
+
+    enum CodingKeys: String, CodingKey {
+        case state, spike
+        case lastSeen = "last_seen"
+    }
+}
+
+struct SpikeDetail: Codable {
+    var kind: String?
+    var pm25: Double?
+    var pm10: Double?
+    var pm25Limit: Double?
+    var pm10Limit: Double?
+    var jump: Double?
+    var jumpLimit: Double?
+    var detectedAt: Double?
+    var clearsAt: Double?
+    var windowMinutes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case kind, pm10, jump
+        case pm25 = "pm2_5"
+        case pm25Limit = "pm2_5_limit"
+        case pm10Limit = "pm10_limit"
+        case jumpLimit = "jump_limit"
+        case detectedAt = "detected_at"
+        case clearsAt = "clears_at"
+        case windowMinutes = "window_minutes"
     }
 }
 

@@ -105,8 +105,7 @@ duo_pose() {
   local orientation=$1 angle=$2
   log "pose $orientation $angle"
   limit 120 "$HINGE" -d "$UDID" orient "$orientation"
-  limit 120 "$HINGE" -d "$UDID" "$angle"
-  sleep 2.5
+  limit 120 "$HINGE" -d "$UDID" "$angle" --wait
   limit 60 "$HINGE" -d "$UDID" posture
 }
 

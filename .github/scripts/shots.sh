@@ -104,9 +104,9 @@ iphone_set() {
 duo_pose() {
   local orientation=$1 angle=$2
   log "pose $orientation $angle"
-  limit 120 "$HINGE" -d "$UDID" orient "$orientation"
-  limit 120 "$HINGE" -d "$UDID" "$angle" --wait
-  limit 60 "$HINGE" -d "$UDID" posture
+  limit 300 "$HINGE" -d "$UDID" orient "$orientation"
+  limit 300 "$HINGE" -d "$UDID" "$angle" --wait
+  limit 300 "$HINGE" -d "$UDID" posture
 }
 
 duo_set() {
@@ -181,6 +181,8 @@ case "$device" in
     shoot ipad-search-dark 2
     ;;
   duo)
+    # A fresh simulator can ignore a fold until an app opens, and it is slow for minutes after boot
+    limit 300 xcrun simctl launch "$UDID" "$BUNDLE_ID" -has_onboarded YES > /dev/null
     appearance light
     duo_pose portrait close
     duo_set closed light

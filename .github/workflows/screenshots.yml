@@ -69,9 +69,14 @@ jobs:
 
       - name: Install hinge
         if: matrix.device == 'duo'
-        run: |
-          git clone --depth 1 --branch v0.3.1 https://github.com/artemnovichkov/hinge.git "$RUNNER_TEMP/hinge"
-          echo "HINGE=$RUNNER_TEMP/hinge/bin/hinge" >> "$GITHUB_ENV"
+        uses: artemnovichkov/hinge@v0.4.1
+        with:
+          boot: false
+
+      - name: Build the hinge helper
+        if: matrix.device == 'duo'
+        # Otherwise the first fold compiles it, which is slow next to a simulator that just booted
+        run: hinge build-helper
 
       - name: Build for simulator
         run: |
